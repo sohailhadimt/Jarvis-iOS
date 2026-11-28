@@ -134,7 +134,9 @@ describe("call desk routing", () => {
     raw.prepare("INSERT INTO runtime_state (key, value, updated_at) VALUES ('desk_agent_id', 'agent_desk', 'now')").run();
     const response = await inbound(env, OWNER);
     expect(response.status).toBe(200);
-    expect(await response.text()).toBe(twiml());
+    const guarded = await response.text();
+    expect(guarded).toMatch(/<Connect action="https:\/\/[^"]+\/calls\/eleven-ended\/call_[A-Za-z0-9]+" method="POST">/);
+    expect(guarded.replace(/<Connect action="[^"]*" method="POST">/, "<Connect>")).toBe(twiml());
     expect(registered().agent_id).toBe("agent_example");
     expect(raw.prepare("SELECT COUNT(*) AS n FROM call_screen").get()).toEqual({ n: 0 });
   });

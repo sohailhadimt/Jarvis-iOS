@@ -229,7 +229,7 @@ export async function createReminder(env: Env, text: string, dueAt: string | nul
 export async function brainReply(
   env: Env,
   channel: "sms" | "app",
-  options?: { phone?: string; detail?: boolean },
+  options?: { phone?: string; detail?: boolean; budget?: { timeoutMs: number; budgetMs: number } },
 ): Promise<BrainAnswer> {
   const phone = channel === "sms" ? options?.phone ?? "" : "";
   if (!phone) await syncCalls(env);
@@ -284,7 +284,8 @@ export async function brainReply(
   const tools = brainTools();
   // An SMS reply runs inside the webhook's waitUntil, so a slow Gemini must hand over to Groq in time.
   const started = Date.now();
-  const budget = phone ? { timeoutMs: 9_000, budgetMs: 24_000 } : undefined;
+  // A live phone turn (Brian on Sir's line) passes its own budget: Twilio waits only 15 seconds.
+  const budget = phone ? { timeoutMs: 9_000, budgetMs: 24_000 } : options?.budget;
   const first = await completeChat(env, messages, tools, budget);
   if (!first.ok) return { text: CHAT_FALLBACK, error: `${first.code}: ${first.message}` };
   const calls = first.message.tool_calls ?? [];

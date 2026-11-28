@@ -39,7 +39,7 @@ const ACTIVE = ["screening", "listening", "handling", "message", "connecting", "
 export function isScreenWebhook(method: string, path: string): boolean {
   if (method !== "POST") return false;
   if (path === "/calls/inbound" || path === "/calls/inbound-status" || path === "/calls/sms") return true;
-  return /^\/calls\/(?:join|voicemail|converse)\/[A-Za-z0-9_]+$/.test(path);
+  return /^\/calls\/(?:join|voicemail|converse|owner-voice|eleven-ended)\/[A-Za-z0-9_]+$/.test(path);
 }
 
 /**
@@ -74,6 +74,7 @@ export async function handleScreenWebhook(request: Request, env: Env, path: stri
   if (path === "/calls/sms") return smsWebhook(request, env, ctx);
   const id = path.split("/").pop() ?? "";
   if (path.startsWith("/calls/converse/")) return converseWebhook(request, env, id);
+  if (path.startsWith("/calls/owner-voice/") || path.startsWith("/calls/eleven-ended/")) return ownerVoiceWebhook(request, env, path, id);
   if (path.startsWith("/calls/voicemail/")) return voicemailWebhook(request, env, id);
   return joinWebhook(request, env, id);
 }
@@ -264,6 +265,18 @@ async function ownerOnLine(request: Request, env: Env, caller: string, to: strin
      VALUES (?, 'Master Hadi', ?, 'Owner on his JARVIS line', 'in_progress', ?, NULL, '[]', NULL, NULL, ?, ?)`,
     [id, caller, sid || null, now, now],
   ).catch(() => undefined);
+  const origin = new URL(request.url).origin;
+  const ov = await import("./owner-voice");
+  // A past-due or empty ElevenLabs plan still registers the call, then drops it in seconds.
+  // Check first, and let Brian answer with the same brain instead of a dead line.
+  const health = await ov.elevenVoiceHealth(env).catch(() => ({ ok: true, reason: "unread" }));
+  if (!health.ok) {
+    const own = await import("./owner-agent");
+    const greeting = own.ownerGreeting();
+    await recordHandoff(env, { callId: id, path: "owner-polly", ok: true, reason: `eleven_${health.reason}` }).catch(() => undefined);
+    console.error("owner call on Brian, ElevenLabs unavailable", JSON.stringify({ call: id, reason: health.reason }));
+    return xml(await ov.ownerVoiceOpening(env, id, greeting, origin), 200);
+  }
   const { connected, greeting, path } = await registerOwner(env, id, caller, to);
   if (connected.twiml) {
     await recordHandoff(env, { callId: id, path, ok: true, reason: "twiml" }).catch(() => undefined);
@@ -272,17 +285,28 @@ async function ownerOnLine(request: Request, env: Env, caller: string, to: strin
         () => undefined,
       );
     }
-    return new Response(connected.twiml, { status: 200, headers: { "content-type": "text/xml; charset=utf-8" } });
+    // If the ElevenLabs stream closes, Twilio asks us before hanging up (see owner-voice streamEnded).
+    const guarded = ov.withStreamGuard(connected.twiml, ov.streamEndedAction(origin, id));
+    return new Response(guarded, { status: 200, headers: { "content-type": "text/xml; charset=utf-8" } });
   }
   const reason = connected.reason || "no_twiml";
-  await recordHandoff(env, { callId: id, path, ok: false, reason, detail: connected.error || "" }).catch(() => undefined);
-  await dbRun(env, "UPDATE outbound_calls SET transcript_json = ?, error = ?, updated_at = ? WHERE id = ?", [
-    JSON.stringify([{ role: "assistant", text: greeting }]),
-    connected.error || reason,
-    nowIso(),
-    id,
-  ]).catch(() => undefined);
-  return xml(converseTwiml(greeting, converseAction(request, id)), 200);
+  await recordHandoff(env, { callId: id, path: "owner-polly", ok: false, reason, detail: connected.error || "" }).catch(() => undefined);
+  await dbRun(env, "UPDATE outbound_calls SET error = ?, updated_at = ? WHERE id = ?", [connected.error || reason, nowIso(), id]).catch(
+    () => undefined,
+  );
+  // Sir is never treated as a stranger leaving a message: Brian talks to him with the shared brain.
+  return xml(await ov.ownerVoiceOpening(env, id, greeting, origin), 200);
+}
+
+async function ownerVoiceWebhook(request: Request, env: Env, path: string, id: string): Promise<Response> {
+  const params = await formParams(request);
+  const valid = await twilioRequestSigned(request, params, (env.TWILIO_AUTH_TOKEN ?? "").trim());
+  if (!valid) return xml(say("This call could not be verified. Goodbye."), 403);
+  const ov = await import("./owner-voice");
+  const url = new URL(request.url);
+  if (path.startsWith("/calls/eleven-ended/")) return xml(await ov.streamEnded(env, id, url.origin), 200);
+  const quiet = Math.max(0, Math.min(5, Number.parseInt(url.searchParams.get("q") ?? "0", 10) || 0));
+  return xml(await ov.ownerVoiceTurn(env, id, params.SpeechResult || "", url.origin, quiet), 200);
 }
 
 /** Register Sir's call: the personal agent first; the main agent with forced owner overrides as the fallback. */

@@ -94,7 +94,9 @@ describe("Sir ringing his own JARVIS line", () => {
     seedAgent(raw);
     const { response, payload } = await ring(e, "07700 900555");
     expect(response.status).toBe(200);
-    expect(await response.text()).toBe(TWIML);
+    const guarded = await response.text();
+    expect(guarded).toMatch(/<Connect action="https:\/\/[^"]+\/calls\/eleven-ended\/call_[A-Za-z0-9]+" method="POST">/);
+    expect(guarded.replace(/<Connect action="[^"]*" method="POST">/, "<Connect>")).toBe(TWIML);
     expect(payload.agent_id).toBe("agent_personal");
     const vars = payload.conversation_initiation_client_data.dynamic_variables;
     expect(vars.opening_line).toMatch(/^Good (morning|afternoon|evening), Sir\. What can I do for you\?$/);

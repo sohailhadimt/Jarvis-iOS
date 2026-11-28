@@ -329,8 +329,9 @@ describe("owner ringing his own line", () => {
       await done();
       expect(response.status).toBe(200);
       const body = await response.text();
-      expect(body).toBe(twiml);
-      expect(body).toMatch(/^<\?xml[^>]*\?><Response><Connect><Stream url="wss:\/\/[^"]+"/);
+      expect(body).toMatch(/<Connect action="https:\/\/[^"]+\/calls\/eleven-ended\/call_[A-Za-z0-9]+" method="POST">/);
+      expect(body.replace(/<Connect action="[^"]*" method="POST">/, "<Connect>")).toBe(twiml);
+      expect(body).toMatch(/^<\?xml[^>]*\?><Response><Connect action="[^"]+" method="POST"><Stream url="wss:\/\/[^"]+"/);
       expect(body).not.toContain("<Say");
       expect(body).not.toContain("<Gather");
       const registered = seen.find((call) => call.url.includes("register-call"));
